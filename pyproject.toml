@@ -1,0 +1,9 @@
+[project]
+name = "odormap-front"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "langchain>=1.5.2",
+    "requests>=2.34.2",
+    "streamlit>=1.68.0",
+]
