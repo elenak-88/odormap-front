@@ -8,6 +8,7 @@
 #   GET /predict_similar?SMILE_mol=... {"figure": plotly JSON, "closest_molecules": [...]}  (optional, for the map)
 
 import ast
+import base64
 import json
 import re
 from html import escape
@@ -22,34 +23,34 @@ except ImportError:  # The map falls back to the static image.
     go = None
 
 
-st.set_page_config(page_title="OdorMap", page_icon="🧪", layout="wide")
+ASSETS = Path(__file__).parent / "assets"
+LOGO_DIR = ASSETS / "logo"
+_ICON = LOGO_DIR / "odormap-icon.png"
+
+st.set_page_config(
+    page_title="OdorMap",
+    page_icon=str(_ICON) if _ICON.exists() else "🧪",
+    layout="wide",
+)
 
 API_URL = st.secrets["API_URL"].rstrip("/")
-ASSETS = Path(__file__).parent / "assets"
 ODOR_MAP_IMAGE = ASSETS / "odorsCircles.png"
 
 # Example prompts shown as chips above the question box.
 PRESETS = {
-    "Perfumer brief": "I'm looking for a fresh, woody note for a summer perfume.",
-    "Known molecule": "What does eucalyptol smell like?",
-    "Unknown molecule": "What would CC(C)CC1=CC=C(C=C1)C(C)C=O smell like?",
+    "Prohibited molecule": "What does Musk tibetene smell like?",
+    "Molecule from a SMILES": "What would C1CCC(SSC2CCCCC2)CC1 smell like?",
+    "Perfumer brief": "I'm looking for a fresh, green, apple note for a summer perfume.",
 }
 
 # "Can an LLM smell?" panel. The metrics come from the demo mockup:
 # replace them with the numbers from your own evaluation run.
-BENCHMARK_NOTE = "50 molecules from the test set"
 SETUPS = [
     {
         "letter": "A",
         "title": "Mistral alone, from the SMILES",
         "endpoint": "base_line_agent",
         "metrics": [("F1 on descriptors", "0.21"), ("Unsourced claims", "46 %")],
-    },
-    {
-        "letter": "B",
-        "title": "The model alone",
-        "endpoint": None,
-        "metrics": [("F1 on descriptors", "0.58"), ("Natural-language answer", "no")],
     },
     {
         "letter": "C",
@@ -134,23 +135,34 @@ st.markdown(
 
     [data-testid="stMainBlockContainer"] {
         max-width: 1360px;
-        padding: 56px 40px 48px;
+        padding: 84px 40px 48px;  /* room for the fixed navbar */
     }
 
     [data-testid="stHorizontalBlock"] { gap: 28px; align-items: flex-start; }
     [data-testid="stVerticalBlock"] { gap: 14px; }
 
     /* ---------- Masthead ---------- */
+    /* Fixed navbar: the logo stays centered at the top while the page scrolls */
     .masthead {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 999989;  /* just under Streamlit's own toolbar (Deploy / menu) */
+        height: 52px;
         display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 16px;
-        margin: 8px 0 12px;
+        align-items: center;
+        justify-content: center;
+        background: color-mix(in srgb, var(--cream) 78%, transparent);
+        -webkit-backdrop-filter: blur(14px) saturate(1.2);
+        backdrop-filter: blur(14px) saturate(1.2);
+        border-bottom: 1px solid var(--line);
+        box-shadow: 0 6px 24px rgba(31, 26, 36, 0.06);
     }
     .wordmark {
         margin: 0;
-        font-size: 2.6rem;
+        padding: 0 !important;
+        font-size: 1.5rem !important;
         font-weight: 700;
         letter-spacing: -0.04em;
         color: var(--ink);
@@ -162,11 +174,12 @@ st.markdown(
         background-clip: text;
         color: transparent;
     }
-    .tagline { color: var(--muted); font-size: 0.95rem; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark { height: 34px; width: auto; display: block; }
+    .tagline { margin: 0 0 6px; color: var(--muted); font-size: 0.95rem; text-align: center; }
 
     /* ---------- Panels ---------- */
     .st-key-agent_panel,
-    .st-key-llm_panel,
     .st-key-map_panel {
         padding: 22px 24px;
         border: 1px solid var(--line);
@@ -314,7 +327,29 @@ st.markdown(
     .hint { color: var(--faint); font-size: 0.88rem; margin: 0; }
 
     /* Follow-ups */
-    .st-key-followups { margin-top: 10px; }
+    .st-key-followups { margin-top: 10px; gap: 8px; }
+    .st-key-neighbor_chips, .st-key-alternative_chips { flex-direction: row !important; flex-wrap: wrap; gap: 6px !important; }
+    .st-key-neighbor_chips > div, .st-key-alternative_chips > div { width: auto !important; }
+    .st-key-neighbor_chips [data-testid="stButton"] button,
+    .st-key-alternative_chips [data-testid="stButton"] button {
+        min-height: 28px;
+        padding: 2px 12px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        background: var(--sand);
+    }
+    .st-key-followups [data-testid="stButton"] button {
+        min-height: 30px;
+        padding: 4px 14px;
+        border-radius: 999px;
+        font-size: 0.85rem;
+    }
+    .st-key-toggle_comparison button {
+        min-height: 48px !important;
+        border-radius: 14px !important;
+        background: var(--paper) !important;
+        font-weight: 600 !important;
+    }
     .st-key-followups [data-testid="stButton"] button {
         justify-content: flex-start;
         text-align: left;
@@ -397,6 +432,11 @@ st.markdown(
 
     /* ---------- Odor map ---------- */
     .st-key-map_image { background: transparent; }
+    /* The static map fills its card edge to edge; the card's rounded corners clip it. */
+    .st-key-map_panel:has(.st-key-map_image) { padding: 0 !important; overflow: hidden; }
+    .st-key-map_panel:has(.st-key-map_image) [data-testid="stImage"],
+    .st-key-map_panel:has(.st-key-map_image) [data-testid="stImageContainer"] { margin: 0; }
+    .st-key-map_image img { display: block; width: 100%; height: auto; border-radius: 0; }
     .st-key-map_panel [data-testid="stPlotlyChart"] {
         margin: 0 -8px;
         background: transparent;
@@ -460,10 +500,12 @@ st.markdown(
     .stApp [data-testid="stAlert"] { border-radius: 10px; }
 
     @media (max-width: 640px) {
-        [data-testid="stMainBlockContainer"] { padding: 56px 14px 32px; }
+        [data-testid="stMainBlockContainer"] { padding: 76px 14px 32px; }
         .st-key-agent_panel, .st-key-card_panel, .st-key-llm_panel, .st-key-map_panel { padding: 16px; }
         .molecule { grid-template-columns: 104px minmax(0, 1fr); gap: 12px; }
-        .masthead { flex-direction: column; gap: 4px; }
+        .masthead { height: 46px; }
+        .brand-mark { height: 28px; }
+        .wordmark { font-size: 1.3rem !important; }
     }
     </style>
     """,
@@ -523,7 +565,7 @@ if IS_DARK:
                 radial-gradient(ellipse 520px 260px at 100% 100%,
                     rgba(110, 90, 146, 0.35), transparent 72%);
         }
-        .st-key-agent_panel, .st-key-llm_panel, .st-key-map_panel {
+        .st-key-agent_panel, .st-key-map_panel {
             box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
         }
         .wordmark { color: var(--ink); }
@@ -728,6 +770,23 @@ def place_on_map(smiles):
     st.session_state.map_neighbors = data.get("closest_molecules")
 
 
+def anchor_map_on_card():
+    """Pin the map to the molecule the card shows now (the one from the question).
+
+    Clicking a neighbor later changes only the card; the map stays on this molecule.
+    """
+    card = st.session_state.get("molecule_card_data") or {}
+    if card.get("smiles") and "error" not in card:
+        alternatives = [
+            {"name": str(a["name"]), "smiles": str(a.get("smiles") or "")}
+            for a in card.get("alternatives") or [] if isinstance(a, dict) and a.get("name")
+        ]
+        st.session_state.map_anchor = {"smiles": card["smiles"], "name": card.get("name"),
+                                       "alternatives": alternatives}
+    else:
+        st.session_state.pop("map_anchor", None)
+
+
 def apply_agent_result(result):
     """Open the card for the molecule the agent talked about.
 
@@ -740,19 +799,23 @@ def apply_agent_result(result):
     if card and card.get("smiles"):
         st.session_state.molecule_card_data = card
         st.session_state.card_smiles = card["smiles"]
+        anchor_map_on_card()
         return
 
     if mentioned:  # The agent skipped the card tool: look the molecule up ourselves.
         if lookup_molecule(*mentioned):
             st.session_state.card_smiles = mentioned[0]
+        anchor_map_on_card()
         return
 
     # An odor brief: open the first match that resolves to a structure.
     for name in matches[:3]:
         if lookup_molecule(name, "name", quiet=True):
             st.session_state.card_smiles = name
+            anchor_map_on_card()
             return
 
+    st.session_state.pop("map_anchor", None)
     if matches or result.get("figure"):
         # Nothing could be opened: drop the previous molecule rather than show it as the answer.
         st.session_state.pop("molecule_card_data", None)
@@ -838,6 +901,7 @@ CHECK = "#2E9E6B"           # green check mark + score for confirmed odors
 GREEN, GRAY, AMBER = PALETTE["purple"], PALETTE["lavender"], PALETTE["orange"]
 BADGE_KNOWN = ("#EDE4F8", PALETTE["purple"])
 BADGE_PREDICTED = ("#FDEBDC", "#B85E14")
+BADGE_IFRA = ("#FBE4F1", PALETTE["magenta"])
 
 if IS_DARK:  # Same card, dark OdorMap palette.
     PALETTE = {
@@ -848,20 +912,27 @@ if IS_DARK:  # Same card, dark OdorMap palette.
     GREEN, GRAY, AMBER = PALETTE["purple"], "#5D4D78", PALETTE["orange"]
     BADGE_KNOWN = ("#33264A", "#C9A8F5")
     BADGE_PREDICTED = ("#3A2717", "#F5A862")
+    BADGE_IFRA = ("#3D1A30", "#F28CC4")
 
 
 def molecule_card_html(card, image_size=180):
     """Return the HTML of the full molecule card, in the OdorMap palette (no Streamlit needed).
 
-    Transparent outer background, so the card sits directly on the app background.
-    Header with the known/predicted badge, structure in a dashed frame on the left,
-    name, SMILES, odor bars, missed odors and source sentence on the right.
+    Copied from the backend's molecule_card_html. Differences: the colors come from the
+    theme-aware constants above, and there is no header label or structure caption.
     """
     p = PALETTE
     known = card["status"] == "known"
-    badge_text = "Connue" if known else "Prédite"
+    badge_text = "Known" if known else "Predicted"
     badge_bg, badge_fg = BADGE_KNOWN if known else BADGE_PREDICTED
     mono = "Menlo, Consolas, monospace"
+
+    # IFRA 51 prohibition badge (shown only for prohibited molecules)
+    ifra_badge = ""
+    if card.get("ifra_prohibited"):
+        ifra_badge = (f'<span title="IFRA 51: {card["ifra_prohibited"]}" '
+                      f'style="background:{BADGE_IFRA[0]}; color:{BADGE_IFRA[1]}; font-size:17px; '
+                      f'padding:6px 18px; border-radius:10px;">Prohibited (IFRA 51)</span>')
 
     # Odor bars
     rows = []
@@ -899,27 +970,54 @@ def molecule_card_html(card, image_size=180):
                              color:{CHECK};">{card["score"]}</span>
             </div>"""
 
+    # Alternatives with the closest odors (prohibited molecules only)
+    alternatives = ""
+    if card.get("alternatives"):
+        alt_rows = []
+        for a in card["alternatives"]:
+            chips = "".join(
+                f'<span style="background:{TRACK}; color:{p["plum"]}; padding:2px 10px; '
+                f'border-radius:8px; font-size:15px;">{o}</span>'
+                for o in a["shared_odors"]
+            )
+            alt_rows.append(f"""
+                <div style="display:grid; grid-template-columns:minmax(0,1fr) 64px; gap:12px;
+                            align-items:center; padding:10px 0; border-top:1px solid {TRACK};">
+                    <div>
+                        <div style="font-size:18px; color:{p["plum"]};">{a["name"]}</div>
+                        <div style="font-family:{mono}; font-size:14px; color:{TEXT_MUTED}; margin:2px 0 6px;">{a["smiles"]}</div>
+                        <div style="display:flex; flex-wrap:wrap; gap:6px;">{chips}</div>
+                    </div>
+                    <span style="font-family:{mono}; font-size:18px; color:{p["purple"]};
+                                 text-align:right;">{a["similarity"]:.2f}</span>
+                </div>""")
+        alternatives = f"""
+        <div style="margin-top:24px; padding-top:18px; border-top:1.5px dashed {p["lavender"]};">
+            <div style="font-size:20px; font-weight:600; color:{p["plum"]};">Alternatives with a similar odor</div>
+            <div style="font-size:15px; color:{TEXT_MUTED}; margin:4px 0 10px;">
+                Molecules with the closest odors (not prohibited by IFRA 51), ranked by similarity.
+            </div>
+            {"".join(alt_rows)}
+        </div>"""
+
     return f"""
     <div style="background:transparent; font-family:-apple-system, BlinkMacSystemFont,
                 'Segoe UI', Roboto, sans-serif; color:{p["plum"]};">
       <div style="background:{p["bg_paper"]}; border:1px solid {p["lavender"]}; border-radius:14px;
                   padding:24px 28px;">
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px;">
-          <span style="font-size:15px; letter-spacing:0.08em; color:{TEXT_MUTED};">Fiche molécule</span>
+        <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-bottom:16px;">
+          {ifra_badge}
           <span style="background:{badge_bg}; color:{badge_fg}; font-size:17px; padding:6px 18px;
                        border-radius:10px;">{badge_text}</span>
         </div>
 
         <div style="display:grid; grid-template-columns:300px minmax(0,1fr); gap:40px;">
 
-          <div style="border:1.5px dashed {p["lavender"]}; border-radius:16px; padding:28px 16px 24px;
+          <div style="border:1.5px dashed {p["lavender"]}; border-radius:16px; padding:20px 16px;
                       text-align:center; align-self:start;">
             <img src="data:image/png;base64,{card["structure_png"]}"
                  style="width:{image_size}px; height:{image_size}px; object-fit:contain;">
-            <div style="color:{TEXT_MUTED}; font-size:17px; line-height:1.5; margin-top:12px;">
-              Structure dessinée<br>par RDKit
-            </div>
           </div>
 
           <div>
@@ -933,6 +1031,7 @@ def molecule_card_html(card, image_size=180):
           </div>
 
         </div>
+        {alternatives}
       </div>
     </div>
     """
@@ -947,9 +1046,20 @@ def show_molecule_card(card):
     safe["structure_png"] = escape(card.get("structure_png") or "", quote=True)
     safe["odors"] = [{**o, "odor": escape(str(o["odor"])), "proba": float(o["proba"])} for o in card.get("odors", [])]
     safe["missed"] = [escape(str(m)) for m in card.get("missed") or []]
+    safe["ifra_prohibited"] = escape(str(card["ifra_prohibited"]), quote=True) if card.get("ifra_prohibited") else None
+    alternatives = [a for a in card.get("alternatives") or [] if isinstance(a, dict) and a.get("name")]
+    safe["alternatives"] = [
+        {
+            "name": escape(str(a["name"])),
+            "smiles": escape(str(a.get("smiles") or "")),
+            "shared_odors": [escape(str(o)) for o in a.get("shared_odors") or []],
+            "similarity": float(a.get("similarity") or 0),
+        }
+        for a in alternatives
+    ]
 
     # The backend sizes the card for a full-width page (300px structure, 20px text).
-    # The wrapper scales it down to fit the right-hand column; see .card-zoom in the CSS.
+    # The wrapper scales it down to fit the column; see .card-zoom in the CSS.
     html = f'<div class="card-zoom">{molecule_card_html(safe)}</div>'
     if hasattr(st, "html"):
         st.html(html)
@@ -968,11 +1078,36 @@ def trimmed_map_image(path):
     diff = ImageChops.difference(flat, Image.new("RGB", flat.size, (255, 255, 255)))
     box = diff.convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
     if box:
-        pad = 8
-        box = (max(box[0] - pad, 0), max(box[1] - pad, 0),
-               min(box[2] + pad, flat.width), min(box[3] + pad, flat.height))
         flat = flat.crop(box)
-    return flat
+
+    # Shave off the dark frame drawn around the plot area. For each edge, look at the
+    # first pixels inward and cut past any line clearly darker than the plot behind it.
+    gray = flat.convert("L")
+    width, height = gray.size
+    depth = 12
+
+    def mean(box):
+        histogram = gray.crop(box).histogram()
+        count = sum(histogram)
+        return sum(i * n for i, n in enumerate(histogram)) / count if count else 255
+
+    def frame_depth(line_at, inner):
+        cut = 0
+        for i in range(depth):
+            if mean(line_at(i)) < inner - 12:
+                cut = i + 1
+        return cut + 1 if cut else 0  # one extra pixel for the anti-aliased edge
+
+    inner_left = mean((depth, height // 4, depth * 2, height * 3 // 4))
+    inner_right = mean((width - depth * 2, height // 4, width - depth, height * 3 // 4))
+    inner_top = mean((width // 4, depth, width * 3 // 4, depth * 2))
+    inner_bottom = mean((width // 4, height - depth * 2, width * 3 // 4, height - depth))
+
+    left = frame_depth(lambda i: (i, height // 4, i + 1, height * 3 // 4), inner_left)
+    right = width - frame_depth(lambda i: (width - i - 1, height // 4, width - i, height * 3 // 4), inner_right)
+    top = frame_depth(lambda i: (width // 4, i, width * 3 // 4, i + 1), inner_top)
+    bottom = height - frame_depth(lambda i: (width // 4, height - i - 1, width * 3 // 4, height - i), inner_bottom)
+    return flat.crop((left, top, right, bottom))
 
 
 def decode_arrays(value):
@@ -1009,7 +1144,7 @@ CAMERAS = {
 
 SYMBOLS_3D = {"circle", "circle-open", "cross", "diamond", "diamond-open", "square", "square-open", "x"}
 
-QUERY_NAMES = ("query", "input", "your molecule", "molecule", "target", "selected")
+QUERY_NAMES = ("requested molecule", "query", "input", "your molecule", "molecule", "target", "selected")
 
 
 def map_has_3d(figure_json):
@@ -1089,6 +1224,96 @@ def axis_window(figure_json, axis, center, share=0.35):
     return [center - half, center + half]
 
 
+NEIGHBOR_WORDS = ("similar", "neighbor", "neighbour", "closest", "nearest")
+
+
+def point_labels(trace):
+    """The molecule name of each point of a trace (hovertext, else text), or None."""
+    for key in ("hovertext", "text"):
+        labels = trace.get(key)
+        if isinstance(labels, list) and labels:
+            return labels
+    return None
+
+
+def align_map_with_alternatives(figure_json, alternatives, molecule_name=None):
+    """Make the map show the same molecules as the card's "Alternatives" section.
+
+    The backend's own neighbors (and the dashed links to them) are replaced by the
+    alternatives, in the card's order. An alternative is drawn only when the figure
+    holds a labelled point for it; the others stay as chips under the map.
+    Returns (figure_json, names placed on the map).
+    """
+    if not alternatives:
+        return figure_json, []
+    traces = [dict(t) for t in figure_json.get("data", [])]
+    query = find_query_point(figure_json, molecule_name)
+
+    def is_neighbor_trace(trace):
+        name = str(trace.get("name") or "").casefold()
+        return any(word in name for word in NEIGHBOR_WORDS)
+
+    def is_link(trace):
+        xs, ys = trace.get("x") or [], trace.get("y") or []
+        if str(trace.get("mode") or "") != "lines" or len(xs) != 2 or trace.get("showlegend", True):
+            return False
+        return query is not None and (
+            (xs[0], ys[0]) == tuple(query[:2]) or (xs[-1], ys[-1]) == tuple(query[:2]))
+
+    # Where each named molecule sits on the map.
+    places = {}
+    for trace in traces:
+        labels = point_labels(trace)
+        if not labels or is_query_trace_json(trace, molecule_name):
+            continue
+        xs, ys, zs = trace.get("x") or [], trace.get("y") or [], trace.get("z")
+        for i, label in enumerate(labels):
+            key = str(label).strip().casefold()
+            if label and key not in places and i < len(xs) and i < len(ys):
+                places[key] = (xs[i], ys[i], zs[i] if isinstance(zs, list) and i < len(zs) else None)
+
+    style = next((t.get("marker") for t in traces if is_neighbor_trace(t)), None) or {}
+    old_link = next((t for t in traces if is_link(t)), None) or {}
+    link_line = old_link.get("line") or {"color": PALETTE["purple"], "dash": "dash", "width": 1.2}
+    kept = [t for t in traces if not is_neighbor_trace(t) and not is_link(t)]
+
+    found = [(a, places[a["name"].strip().casefold()]) for a in alternatives
+             if a["name"].strip().casefold() in places]
+    if found:
+        has_z = all(p[2] is not None for _, p in found) and query is not None and query[2] is not None
+        if query is not None:
+            for _, point in found:
+                link = {"type": "scatter", "x": [query[0], point[0]], "y": [query[1], point[1]],
+                        "mode": "lines", "line": link_line,
+                        "opacity": old_link.get("opacity", 0.45), "showlegend": False, "hoverinfo": "skip"}
+                if has_z:
+                    link["z"] = [query[2], point[2]]
+                kept.append(link)
+        trace = {
+            "type": "scatter", "mode": "markers", "name": "Alternatives with a similar odor",
+            "x": [p[0] for _, p in found], "y": [p[1] for _, p in found],
+            "hovertext": [a["name"] for a, _ in found], "hoverinfo": "text",
+            "hovertemplate": "<b>%{hovertext}</b><extra></extra>",
+            "marker": {"color": style.get("color") if isinstance(style.get("color"), str) else GREEN,
+                       "size": 11, "line": {"width": 0}},
+        }
+        if has_z:
+            trace["z"] = [p[2] for _, p in found]
+        # Just under the requested molecule, so the star stays on top.
+        position = next((i for i, t in enumerate(kept) if is_query_trace_json(t, molecule_name)), len(kept))
+        kept.insert(position, trace)
+    return {**figure_json, "data": kept}, [a["name"] for a, _ in found]
+
+
+def is_query_trace_json(trace, molecule_name):
+    name = str(trace.get("name") or "").casefold()
+    wanted = (molecule_name or "").casefold()
+    if name in QUERY_NAMES or (wanted and wanted in name):
+        return True
+    symbol = str((trace.get("marker") or {}).get("symbol") or "")
+    return len(trace.get("x") or []) == 1 and ("star" in symbol or "diamond" in symbol)
+
+
 def styled_map(figure_json, view="2D", focus=False, camera="Angle", molecule_name=None, card=None):
     figure_json = decode_arrays(figure_json or {})
     three_d = view == "3D" and map_has_3d(figure_json) and camera in CAMERAS
@@ -1156,8 +1381,11 @@ def styled_map(figure_json, view="2D", focus=False, camera="Angle", molecule_nam
         fig.update_yaxes(visible=False, showgrid=False, zeroline=False)
         fig.update_traces(selector=dict(type="scatter"), marker=dict(line=dict(width=0)))
         # The big background cloud: small, soft dots so the families stand out.
-        biggest = max((t for t in fig.data if t.type == "scatter"), key=lambda t: len(t.x or []), default=None)
-        if biggest is not None and len(biggest.x or []) > 200:
+        scatters = [t for t in fig.data if t.type == "scatter"]
+        biggest = next((t for t in scatters if (t.name or "").casefold() == "all molecules"), None)
+        if biggest is None:
+            biggest = max(scatters, key=lambda t: len(t.x or []), default=None)
+        if biggest is not None and (len(biggest.x or []) > 200 or biggest.name == "All molecules"):
             biggest.marker.size = 4
             biggest.marker.opacity = 0.5 if IS_DARK else 0.35
             biggest.marker.color = biggest.marker.color or UI["cloud"]
@@ -1184,6 +1412,40 @@ def use_preset(text):
     st.session_state.question = text
 
 
+def open_molecule(value, input_type="name"):
+    """Button callback: runs before the page is drawn, so the card and the map switch at once."""
+    if lookup_molecule(value, input_type, quiet=True):
+        st.session_state.card_smiles = value
+
+
+def open_neighbor(name):
+    """Show a neighbor's card. The map stays pinned on the molecule from the question."""
+    anchor = st.session_state.get("map_anchor") or {}
+    for alternative in anchor.get("alternatives") or []:
+        if alternative["name"] == name and alternative.get("smiles"):
+            if lookup_molecule(alternative["smiles"], "smiles", quiet=True):
+                card = st.session_state.molecule_card_data
+                if card.get("name") in (None, "", "Unknown molecule", "Other"):
+                    card["name"] = name
+                st.session_state.card_smiles = alternative["smiles"]
+                return
+    open_molecule(name, "name")
+
+
+def on_map_click():
+    """A click on a map point: open the card of the neighbor that was clicked."""
+    event = st.session_state.get("odor_map_chart") or {}
+    points = (event.get("selection") or {}).get("points") or []
+    names = st.session_state.get("map_point_names") or {}
+    for point in points:
+        curve = point.get("curve_number")
+        index = point.get("point_index", point.get("point_number"))
+        labels = names.get(curve)
+        if labels and index is not None and index < len(labels) and labels[index]:
+            open_neighbor(labels[index])
+            return
+
+
 def toggle(key):
     st.session_state[key] = not st.session_state.get(key, False)
 
@@ -1191,11 +1453,20 @@ def toggle(key):
 # --------------------------------------------------------------------------
 # Layout
 # --------------------------------------------------------------------------
+def logo_mark_html():
+    """The point-cloud logo mark, light or dark to match the theme; empty if the file is missing."""
+    path = LOGO_DIR / ("odormap-mark-dark-tight.svg" if IS_DARK else "odormap-mark-light-tight.svg")
+    if not path.exists():
+        return ""
+    encoded = base64.b64encode(path.read_bytes()).decode()
+    return f'<img class="brand-mark" src="data:image/svg+xml;base64,{encoded}" alt="">'
+
+
 st.markdown(
     '<div class="masthead">'
-    '<h1 class="wordmark">Odor<span>Map</span></h1>'
-    '<div class="tagline">Ask a perfumer agent, read a molecule, see where it sits on the map of smells.</div>'
-    "</div>",
+    f'<div class="brand">{logo_mark_html()}<h1 class="wordmark">Odor<span>Map</span></h1></div>'
+    "</div>"
+    '<div class="tagline">Ask a perfumer agent, read a molecule, see where it sits on the map of smells.</div>',
     unsafe_allow_html=True,
 )
 
@@ -1205,8 +1476,6 @@ left, right = st.columns([1.08, 1])
 # Left column: perfumer agent and molecule card
 with left:
     with st.container(key="agent_panel"):
-        eyebrow("Perfumer agent")
-
         with st.container(key="presets"):
             chip_columns = st.columns(len(PRESETS))
             for column, (label, text) in zip(chip_columns, PRESETS.items()):
@@ -1215,11 +1484,12 @@ with left:
         with st.form("question_form", border=False):
             st.text_area(
                 "Question",
+                label_visibility="collapsed",
                 key="question",
-                placeholder="I'm looking for a fresh, woody note for a summer perfume.",
+                placeholder="I'm looking for a fresh, green, apple note for a summer perfume.",
                 height=80,
             )
-            ask = st.form_submit_button("Ask both agents")
+            ask = st.form_submit_button("Ask")
 
         if ask:
             question = st.session_state.question.strip()
@@ -1227,12 +1497,10 @@ with left:
             if not question:
                 st.info("Write a question first, or pick an example above.")
             else:
-                results = {}
-                for setup in SETUPS:
-                    if setup["endpoint"]:
-                        with st.spinner(f"{setup['title']} is thinking…"):
-                            results[setup["endpoint"]] = ask_agent(setup["endpoint"], question)
-                        st.session_state[f"show_{setup['letter']}"] = False
+                # Only the OdorMap agent answers now; the baseline runs when the comparison is opened.
+                with st.spinner("Thinking…"):
+                    results = {"odor_map_agent": ask_agent("odor_map_agent", question)}
+                st.session_state.show_comparison = False
 
                 apply_agent_result(results["odor_map_agent"])
                 st.session_state.comparison = {"question": question, "results": results}
@@ -1244,55 +1512,12 @@ with left:
             with st.container(key="agent_answer"):
                 show_answer(agent_result)
 
-            if "error" not in agent_result:
-                with st.container(key="followups"):
-                    eyebrow("Keep exploring")
-                    followups = get_followups(
-                        st.session_state.comparison["question"], agent_result["answer"]
-                    )
-                    for index, (label, prompt) in enumerate(followups.items()):
-                        if st.button(label, key=f"followup_{index}", **STRETCH):
-                            with st.spinner("Finding related molecules…"):
-                                result = ask_agent("odor_map_agent", prompt)
-                            if "error" not in result:
-                                apply_agent_result(result)
-                            st.session_state.followup = {"question": label, "result": result}
-
-                    if "followup" in st.session_state:
-                        with st.container(key="followup_answer"):
-                            st.markdown(f"**{st.session_state.followup['question']}**")
-                            show_answer(st.session_state.followup["result"])
-        else:
-            st.markdown(
-                '<p class="hint">The tool-enabled agent answers from OdorMap\'s data and model. '
-                "Mistral on its own answers the same question below, for comparison.</p>",
-                unsafe_allow_html=True,
-            )
 
     with st.container(key="card_panel"):
 
-        with st.form("molecule_card_form", border=False):
-            search_col, button_col = st.columns([4, 1], vertical_alignment="bottom")
-            with search_col:
-                # The agent can update this value; the user can still edit it.
-                query = st.text_input("Molecule name or SMILES", key="card_smiles", label_visibility="collapsed",
-                                      placeholder="Molecule name or SMILES, e.g. eucalyptol")
-            with button_col:
-                search = st.form_submit_button("Look up", **STRETCH)
-
-        if search:
-            if query.strip():
-                with st.spinner("Looking up the molecule…"):
-                    lookup_molecule(query)
-            else:
-                st.info("Enter a molecule name or a SMILES first.")
-
         card = st.session_state.get("molecule_card_data")
         if not card:
-            st.markdown(
-                '<p class="hint">Type a molecule name or SMILES, or ask the agent about one, and its card opens here.</p>',
-                unsafe_allow_html=True,
-            )
+            pass
         elif "error" in card:
             st.error(card["error"])
         else:
@@ -1305,49 +1530,48 @@ with right:
     map_slot = st.container(key="map_panel")
 
     with st.container(key="llm_panel"):
-        eyebrow("Can an LLM smell?", BENCHMARK_NOTE)
         comparison = st.session_state.get("comparison")
+        opened = st.session_state.get("show_comparison", False)
+        st.button(
+            "Hide the comparison" if opened else "Can an LLM smell? Compare with Mistral alone",
+            key="toggle_comparison",
+            on_click=toggle,
+            args=("show_comparison",),
+            **STRETCH,
+        )
 
-        for setup in SETUPS:
-            with st.container(key=f"setup_{setup['letter']}"):
-                metrics = "".join(
-                    f'<div class="metric"><span>{escape(label)}</span><b>{escape(value)}</b></div>'
-                    for label, value in setup["metrics"]
-                )
-                st.markdown(
-                    f'<div class="setup-title">{setup["letter"]} · {escape(setup["title"])}</div>{metrics}',
-                    unsafe_allow_html=True,
-                )
+        if opened:
+            # Ask Mistral alone the same question, once, when the comparison is first opened.
+            if comparison and "base_line_agent" not in comparison["results"]:
+                with st.spinner("Mistral alone is thinking…"):
+                    comparison["results"]["base_line_agent"] = ask_agent("base_line_agent", comparison["question"])
 
-                if comparison and setup["endpoint"]:
-                    show_key = f"show_{setup['letter']}"
-                    visible = st.session_state.get(show_key, False)
-                    st.button(
-                        "Hide its answer" if visible else "See its answer",
-                        key=f"toggle_{setup['letter']}",
-                        on_click=toggle,
-                        args=(show_key,),
+            for setup in SETUPS:
+                with st.container(key=f"setup_{setup['letter']}"):
+                    metrics = "".join(
+                        f'<div class="metric"><span>{escape(label)}</span><b>{escape(value)}</b></div>'
+                        for label, value in setup["metrics"]
                     )
-                    if visible:
+                    st.markdown(
+                        f'<div class="setup-title">{setup["letter"]} · {escape(setup["title"])}</div>{metrics}',
+                        unsafe_allow_html=True,
+                    )
+                    if comparison:
                         with st.container(key=f"setup_answer_{setup['letter']}"):
                             show_answer(comparison["results"][setup["endpoint"]])
-                elif comparison and not setup["endpoint"]:
-                    st.markdown('<p class="hint">Its predictions are the bars on the molecule card.</p>',
-                                unsafe_allow_html=True)
 
 
 # Odor map (drawn last, into its slot at the top of the right column)
 with map_slot:
-    eyebrow("Odor map", "UMAP projection of the predicted odor space")
 
-    # Keep the map on the molecule the card shows.
-    shown = st.session_state.get("molecule_card_data") or {}
-    target = shown.get("smiles") if "error" not in shown else None
+    # The map follows the molecule from the question (the anchor), not neighbor clicks.
+    anchor = st.session_state.get("map_anchor") or {}
+    target = anchor.get("smiles")
     if target and go and st.session_state.get("map_smiles") != target:
         with st.spinner("Placing the molecule on the map…"):
             place_on_map(target)
     elif not target and st.session_state.get("map_smiles"):
-        clear_map()  # The card was closed or failed: don't leave its map behind.
+        clear_map()  # No molecule from the question: don't leave an old map behind.
 
     if st.session_state.get("map_error"):
         st.info(st.session_state.map_error)
@@ -1371,11 +1595,26 @@ with map_slot:
             if view == "3D":
                 camera = st.radio("Camera", list(CAMERAS), horizontal=True, key="map_camera")
 
-        card = st.session_state.get("molecule_card_data") or {}
         try:
+            fig = styled_map(figure, view, focus, camera, anchor.get("name"), {"name": anchor.get("name")})
+            # Remember which molecule each clickable point is, for on_map_click.
+            st.session_state.map_point_names = {
+                i: list(trace.hovertext) for i, trace in enumerate(fig.data)
+                if isinstance(getattr(trace, "hovertext", None), (list, tuple))
+            }
+            fig.update_layout(clickmode="event+select")
+            for trace in fig.data:  # Clicking must not fade the rest of the map.
+                if trace.type == "scatter":
+                    opacity = trace.marker.opacity if trace.marker.opacity is not None else 1
+                    trace.unselected = dict(marker=dict(opacity=opacity))
+                    trace.selected = dict(marker=dict(opacity=opacity))
+            click = {"on_select": on_map_click, "selection_mode": "points", "key": "odor_map_chart"}
+            if view == "3D":
+                click = {}  # Point clicks are 2D only in Streamlit.
             st.plotly_chart(
-                styled_map(figure, view, focus, camera, card.get("name"), card),
+                fig,
                 theme=None,  # Our colors, whatever Streamlit theme is active.
+                **click,
                 config={
                     "scrollZoom": True,
                     "displaylogo": False,
@@ -1386,16 +1625,13 @@ with map_slot:
         except Exception as error:
             st.info(f"The map figure could not be drawn ({type(error).__name__}: {error}).")
 
-        if view == "3D":
-            tip = "Drag to rotate, scroll to zoom, right-drag to pan. Click a legend entry to hide a family."
-        else:
-            tip = "Drag to pan, scroll to zoom, double-click to reset. Click a legend entry to hide a family."
-        st.markdown(f'<p class="map-tip">{tip}</p>', unsafe_allow_html=True)
 
         neighbors = st.session_state.get("map_neighbors")
         if neighbors:
-            chips = "".join(f'<span class="chip">{escape(str(n))}</span>' for n in neighbors[:8])
-            st.markdown(f'<div class="neighbors">Closest neighbors<br>{chips}</div>', unsafe_allow_html=True)
+            # Each neighbor is a button that opens its card; the map stays where it is.
+            with st.container(key="neighbor_chips"):
+                for index, name in enumerate(neighbors[:8]):
+                    st.button(str(name), key=f"neighbor_{index}", on_click=open_neighbor, args=(str(name),))
     elif ODOR_MAP_IMAGE.is_file():
         with st.container(key="map_image"):
             st.image(trimmed_map_image(str(ODOR_MAP_IMAGE)), **STRETCH)
