@@ -43,20 +43,17 @@ PRESETS = {
     "Perfumer brief": "I'm looking for a fresh, green, apple note for a summer perfume.",
 }
 
-# "Can an LLM smell?" panel. The metrics come from the demo mockup:
-# replace them with the numbers from your own evaluation run.
+# "Can an LLM smell?" panel.
 SETUPS = [
     {
         "letter": "A",
         "title": "Mistral alone, from the SMILES",
         "endpoint": "base_line_agent",
-        "metrics": [("F1 on descriptors", "0.21"), ("Unsourced claims", "46 %")],
     },
     {
-        "letter": "C",
+        "letter": "B",
         "title": "Mistral + tools",
         "endpoint": "odor_map_agent",
-        "metrics": [("F1 on descriptors", "0.57"), ("Unsourced claims", "3 %")],
         "highlight": True,
     },
 ]
@@ -1548,12 +1545,8 @@ with right:
 
             for setup in SETUPS:
                 with st.container(key=f"setup_{setup['letter']}"):
-                    metrics = "".join(
-                        f'<div class="metric"><span>{escape(label)}</span><b>{escape(value)}</b></div>'
-                        for label, value in setup["metrics"]
-                    )
                     st.markdown(
-                        f'<div class="setup-title">{setup["letter"]} · {escape(setup["title"])}</div>{metrics}',
+                        f'<div class="setup-title">{setup["letter"]} · {escape(setup["title"])}</div>',
                         unsafe_allow_html=True,
                     )
                     if comparison:
