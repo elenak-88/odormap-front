@@ -1398,6 +1398,8 @@ def styled_map(figure_json, view="2D", focus=False, camera="Angle", molecule_nam
             fig.update_xaxes(range=axis_window(figure_json, "x", point[0]))
             fig.update_yaxes(range=axis_window(figure_json, "y", point[1]))
 
+    fig.update_xaxes(range=[-20, 8])
+
     label_query_molecule(fig, molecule_name, card or {}, three_d)
     return fig
 
